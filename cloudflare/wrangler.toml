@@ -1,0 +1,11 @@
+# Cloudflare Pages project behind https://feeds-ledger.pages.dev
+# (functions/[[path]].js). Set up / redeployed by installer/setup-domain.ps1,
+# which adds the LINKS KV store (the host's current tunnel link, key "url").
+name = "feeds-ledger"
+pages_build_output_dir = "public"
+compatibility_date = "2026-11-01"
+
+# Where the host PC saves its current tunnel link (key "url").
+[[kv_namespaces]]
+binding = "LINKS"
+id = "d10cb64663a34b81b0cce9ab9028445b"

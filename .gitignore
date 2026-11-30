@@ -26,3 +26,9 @@ public/sw.js.map
 public/workbox-*.js
 public/workbox-*.js.map
 public/swe-worker-*.js
+
+# local Windows install
+logs/
+installer/start-server.cmd
+tools/
+.wrangler/
