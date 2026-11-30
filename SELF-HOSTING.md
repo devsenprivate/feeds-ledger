@@ -7,8 +7,8 @@
 1. Download **[Feeds Ledger Setup.exe](https://github.com/jorsen/coop-ledger/raw/main/Feeds%20Ledger%20Setup.exe)** and double-click it.
    - Windows may show "Windows protected your PC": click **More info → Run anyway** (the setup isn't code-signed).
    - Or: download the repo (ZIP or `git clone`) and double-click **`install.bat`**.
-2. Click **Yes** on the administrator prompt.
-3. Answer the questions:
+2. Click **Yes** on the administrator prompt. A setup window opens: pick **Member PC** or **Host PC**, enter the settings, then **Install** and watch the progress.
+3. What it asks:
    - **Passphrase**: unlocks the shared settings (`.env.enc`: database, Discord webhook, host key). Ask the admin; it's shared privately. (No `.env.enc` in the repo? Setup asks for the `DATABASE_URL` and the host key instead.)
    - **Make this PC the HOST?** Yes = this PC serves https://feeds-ledger.pages.dev. **No Cloudflare login needed**: the host key from `.env.enc` is enough.
    - **Keep this PC awake?** Yes for the host.

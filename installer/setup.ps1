@@ -10,10 +10,19 @@
 #      restarts itself if it crashes, plus the weekly Discord reminder
 #   6. optionally makes this PC the public HOST of https://feeds-ledger.pages.dev
 # Safe to run again: it updates and repairs, and keeps existing settings.
+#
+# -Unattended (used by the windowed "Feeds Ledger Setup.exe") never asks
+# anything: the answers come from -Role host|member, -KeepAwake and these
+# environment variables (all optional):
+#   SETUP_PASSPHRASE   unlocks .env.enc        SETUP_DATABASE_URL  instead of it
+#   SETUP_HOST_KEY     LINK_SECRET for a host when .env.enc doesn't have it
 param(
   [string]$LauncherDir = '',
   [string]$AppDir = '',
-  [int]$Port = 3100
+  [int]$Port = 3100,
+  [switch]$Unattended,
+  [ValidateSet('', 'host', 'member')][string]$Role = '',
+  [switch]$KeepAwake
 )
 
 $ErrorActionPreference = 'Stop'
@@ -35,7 +44,11 @@ $ProgressPreference = 'SilentlyContinue'
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
   [Security.Principal.WindowsBuiltInRole]::Administrator)
 if (-not $isAdmin) {
-  $argList = "-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Port $Port"
+  if ($Unattended) {
+    Write-Host '    [FAIL] Setup needs administrator permission.'
+    exit 1
+  }
+  $argList ="-NoProfile -ExecutionPolicy Bypass -File `"$PSCommandPath`" -Port $Port"
   if ($LauncherDir) { $argList += " -LauncherDir `"$LauncherDir`"" }
   if ($AppDir) { $argList += " -AppDir `"$($AppDir.TrimEnd('\'))`"" }
   try {
@@ -56,6 +69,7 @@ try { Start-Transcript -Path $LogFile -Force | Out-Null } catch { }
 # ------------------------------------------------------------ display --
 
 function Show-Banner {
+  if ($Unattended) { return }
   Clear-Host
   Write-Host ''
   Write-Host '   +--------------------------------------------------------+' -ForegroundColor DarkGreen
@@ -102,7 +116,7 @@ function Stop-Setup([string]$message, [string]$help) {
   Info "A full log is saved at: $LogFile"
   Info 'Fix the problem above and run Setup again -- it picks up where it left off.'
   try { Stop-Transcript | Out-Null } catch { }
-  Write-Host ''; Read-Host '    Press Enter to close' | Out-Null
+  if (-not $Unattended) { Write-Host ''; Read-Host '    Press Enter to close' | Out-Null }
   exit 1
 }
 
@@ -152,6 +166,12 @@ function Add-EnvValue([string]$file, [string]$key, [string]$value) {
   if (Test-Path $file) { $text = (Get-Content $file -Raw).TrimEnd() }
   if ($text) { $text += "`n" }
   [IO.File]::WriteAllText($file, "$text$key=$value`n", (New-Object Text.UTF8Encoding($false)))
+}
+# Replaces the key's line, or adds it.
+function Set-EnvValue([string]$file, [string]$key, [string]$value) {
+  if (-not (Get-EnvMap $file).ContainsKey($key)) { Add-EnvValue $file $key $value; return }
+  $lines = Get-Content $file | ForEach-Object { if ($_ -match "^\s*$key\s*=") { "$key=$value" } else { $_ } }
+  [IO.File]::WriteAllText($file, (($lines -join "`n").TrimEnd() + "`n"), (New-Object Text.UTF8Encoding($false)))
 }
 
 # ---------------------------------------------------------- 1. the PC --
@@ -273,9 +293,24 @@ Step 3 'Settings'
 
 $envFile = Join-Path $AppDir '.env'
 $envMap = Get-EnvMap $envFile
-if ($envMap['DATABASE_URL']) {
+$encFile = Join-Path $AppDir '.env.enc'
+if ($env:SETUP_DATABASE_URL) {
+  Set-EnvValue $envFile 'DATABASE_URL' $env:SETUP_DATABASE_URL.Trim()
+  Ok 'Database address saved'
+} elseif ($env:SETUP_PASSPHRASE) {
+  if (-not (Test-Path $encFile)) {
+    Stop-Setup 'This version of the app has no shared settings (.env.enc) yet.' 'Use the database URL instead (press Back).'
+  }
+  $env:ENV_PASSPHRASE = $env:SETUP_PASSPHRASE
+  $unlocked = Invoke-Quiet 'node installer\env-secret.js decrypt' $AppDir
+  Remove-Item Env:\ENV_PASSPHRASE -ErrorAction SilentlyContinue
+  if (-not $unlocked) { Stop-Setup 'Wrong passphrase.' 'Double-check it with the admin, then press Back to enter it again.' }
+  Ok 'Passphrase accepted'
+} elseif ($envMap['DATABASE_URL']) {
   Ok 'Database settings already on this PC (kept)'
-} elseif (Test-Path (Join-Path $AppDir '.env.enc')) {
+} elseif ($Unattended) {
+  Stop-Setup 'No database settings yet.' 'Enter the passphrase or the database URL (press Back).'
+} elseif (Test-Path $encFile) {
   Info 'The database settings are stored in the app, locked with a passphrase.'
   Info 'Ask the admin for it (they send it privately).'
   Write-Host ''
@@ -371,11 +406,14 @@ $wasHost = [bool](Get-ScheduledTask -TaskName $TunnelTask -ErrorAction SilentlyC
 Info "The HOST PC serves the app to everyone at $PublicSite"
 Info '(any phone or PC, any network). Only ONE PC should be the host:'
 Info 'the host that started most recently is the one people reach.'
-$isHost = Read-YesNo 'Make this PC the HOST?' $true
+if ($Role) { $isHost = ($Role -eq 'host') } else { $isHost = Read-YesNo 'Make this PC the HOST?' $true }
 
 if ($isHost) {
   # The host key (LINK_SECRET) normally comes from .env.enc with the passphrase.
-  if (-not (Get-EnvMap $envFile)['LINK_SECRET']) {
+  if ($env:SETUP_HOST_KEY) { Set-EnvValue $envFile 'LINK_SECRET' $env:SETUP_HOST_KEY.Trim() }
+  if (-not (Get-EnvMap $envFile)['LINK_SECRET'] -and $Unattended) {
+    Warn 'No host key (LINK_SECRET): the public address will not point to this PC.'
+  } elseif (-not (Get-EnvMap $envFile)['LINK_SECRET']) {
     Info 'This PC needs the host key (LINK_SECRET) to update the public address.'
     Info 'Ask the admin for it, or press Enter to skip (the app then runs on this PC only).'
     Ask 'Host key (typing is hidden):'
@@ -412,7 +450,8 @@ if ($isHost) {
   if ((Get-EnvMap $envFile)['DISCORD_WEBHOOK_URL']) { Ok ("Weekly Discord reminder: Mondays {0:h:mm tt}" -f $localTime) }
   else { Info 'Weekly Discord reminder is scheduled, but DISCORD_WEBHOOK_URL is empty in .env.' }
 
-  if (Read-YesNo 'Keep this PC awake (no sleep while plugged in) so the site stays up?' $true) {
+  $awake = if ($Unattended) { [bool]$KeepAwake } else { Read-YesNo 'Keep this PC awake (no sleep while plugged in) so the site stays up?' $true }
+  if ($awake) {
     & powercfg /change standby-timeout-ac 0 2>$null
     & powercfg /change hibernate-timeout-ac 0 2>$null
     Ok 'Sleep turned off while plugged in'
@@ -455,7 +494,9 @@ Info 'It runs quietly in the background, starts with Windows and restarts'
 Info 'itself if it crashes. To update: run Setup again.'
 if ($isHost) { Info 'This PC is the HOST: keep it on for the public site.' }
 try { Stop-Transcript | Out-Null } catch { }
-Write-Host ''
-Read-Host '    Press Enter to open Feeds Ledger' | Out-Null
-Start-Process $openUrl
+if (-not $Unattended) {
+  Write-Host ''
+  Read-Host '    Press Enter to open Feeds Ledger' | Out-Null
+  Start-Process $openUrl
+}
 exit 0
